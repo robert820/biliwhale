@@ -63,7 +63,7 @@ jobs:
       - name: Build allowlisted store zip
         run: python scripts/build_store_zip.py dist/biliwhale-store.zip
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: store-zip
           path: dist/biliwhale-store.zip
@@ -96,7 +96,7 @@ jobs:
             [ -n "${!v}" ] || { echo "::error::missing repository variable for $v"; exit 1; }
           done
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: store-zip
           path: dist
