@@ -1,0 +1,157 @@
+name: Release to Chrome Web Store
+
+# Runs only for version tags, or manually. dry_run=true verifies + builds + authenticates
+# + reads store status, but never uploads or publishes.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Verify, build and authenticate only (no upload / publish)"
+        type: boolean
+        default: true
+
+# One release at a time; never cancel a running upload.
+concurrency:
+  group: release-cws
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # ------------------------------------------------------------------
+  # No id-token permission here: untrusted-ish code (tests, build) can never mint a GCP token.
+  # ------------------------------------------------------------------
+  verify-and-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check tag matches manifest version
+        id: ver
+        run: |
+          set -euo pipefail
+          ver=$(python3 -c "import json;print(json.load(open('manifest.json',encoding='utf8'))['version'])")
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${ver}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} != manifest version v${ver}"; exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Playwright Chromium
+        run: |
+          python -m pip install --quiet playwright
+          python -m playwright install --with-deps chromium >/dev/null
+
+      - name: Regression tests
+        run: xvfb-run -a python tests/verify.py
+
+      - name: Build allowlisted store zip
+        run: python scripts/build_store_zip.py dist/biliwhale-store.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: store-zip
+          path: dist/biliwhale-store.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  # ------------------------------------------------------------------
+  # Only after verify-and-build fully passed. Keyless auth via GitHub OIDC -> GCP WIF;
+  # the short-lived access token never touches the repo. Chrome Web Store API V2 only.
+  # ------------------------------------------------------------------
+  publish:
+    needs: verify-and-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: chrome-web-store
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+      ITEM_ID: ${{ vars.CWS_ITEM_ID }}
+    steps:
+      - name: Require repository variables
+        env:
+          WIP: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          SA: ${{ vars.GCP_SERVICE_ACCOUNT }}
+        run: |
+          for v in PUBLISHER_ID ITEM_ID WIP SA; do
+            [ -n "${!v}" ] || { echo "::error::missing repository variable for $v"; exit 1; }
+          done
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: store-zip
+          path: dist
+
+      - id: auth
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          access_token_lifetime: 1800s
+
+      - name: Current store status (V2 fetchStatus)
+        env:
+          TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          set -euo pipefail
+          curl -sS --fail-with-body \
+            -H "Authorization: Bearer ${TOKEN}" \
+            "https://chromewebstore.googleapis.com/v2/publishers/${PUBLISHER_ID}/items/${ITEM_ID}:fetchStatus"
+          echo
+
+      - name: Upload (V2)
+        if: env.DRY_RUN != 'true'
+        env:
+          TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          set -euo pipefail
+          base="https://chromewebstore.googleapis.com"
+          resp=$(curl -sS --fail-with-body -X POST \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H "Content-Type: application/zip" \
+            --data-binary @dist/biliwhale-store.zip \
+            "${base}/upload/v2/publishers/${PUBLISHER_ID}/items/${ITEM_ID}:upload")
+          echo "$resp"
+          state=$(echo "$resp" | python3 -c "import json,sys;print(json.load(sys.stdin).get('uploadState',''))")
+          for i in $(seq 1 12); do
+            [ "$state" = "IN_PROGRESS" ] || break
+            sleep 10
+            state=$(curl -sS --fail-with-body -H "Authorization: Bearer ${TOKEN}" \
+              "${base}/v2/publishers/${PUBLISHER_ID}/items/${ITEM_ID}:fetchStatus" \
+              | python3 -c "import json,sys;print(json.load(sys.stdin).get('lastAsyncUploadState',''))")
+          done
+          [ "$state" = "SUCCEEDED" ] || { echo "::error::upload ended in state '${state}'"; exit 1; }
+
+      - name: Submit for review (V2 publish)
+        if: env.DRY_RUN != 'true'
+        env:
+          TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          set -euo pipefail
+          curl -sS --fail-with-body -X POST \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d '{"publishType":"DEFAULT_PUBLISH"}' \
+            "https://chromewebstore.googleapis.com/v2/publishers/${PUBLISHER_ID}/items/${ITEM_ID}:publish"
+          echo
