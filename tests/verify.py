@@ -165,7 +165,7 @@ def browser_tests():
     pe = lambda tag: (lambda e: errors.append(f"{tag}: {e}"[:160]))
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(
-            tempfile.mkdtemp(prefix="bw_ud_"), channel="chromium", headless=True, accept_downloads=True,
+            tempfile.mkdtemp(prefix="bw_ud_"), channel="chromium", headless=True, accept_downloads=True, locale="zh-TW",  # labels are asserted in zh-TW
             args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"])
         try:
             ctx.route("**/*", route)
