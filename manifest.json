@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "BiliWhale",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Bilibili 影片下載、字幕與彈幕匯出、原圖下載及首頁推薦歷史；支援 Aria2/Motrix RPC 與瀏覽器 MP4 合併。",
   "icons": {
     "16": "assets/icon16.png",

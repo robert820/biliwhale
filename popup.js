@@ -24,6 +24,7 @@ const I18N = {
     token: "RPC 密鑰",
     tokenPlaceholder: "選填 (無密碼留空)",
     invalidUrl: "RPC 位址無效 (需為 http:// 或 https://，且不可含帳密)",
+    showPanel: "顯示右下角下載按鈕",
     pendingTitle: "網頁舊設定待確認 (來源不可信，不會自動套用)",
     pendingUrl: "RPC 位址",
     pendingDir: "儲存目錄",
@@ -41,6 +42,7 @@ const I18N = {
     token: "RPC 密钥",
     tokenPlaceholder: "选填 (无密码留空)",
     invalidUrl: "RPC 地址无效 (需为 http:// 或 https://，且不可含账密)",
+    showPanel: "显示右下角下载按钮",
     pendingTitle: "网页旧设置待确认 (来源不可信，不会自动应用)",
     pendingUrl: "RPC 地址",
     pendingDir: "保存目录",
@@ -58,6 +60,7 @@ const I18N = {
     token: "RPC Secret",
     tokenPlaceholder: "Optional (token)",
     invalidUrl: "Invalid RPC address (http:// or https://, no credentials)",
+    showPanel: "Show bottom-right download button",
     pendingTitle: "Legacy web-page settings pending (untrusted, not applied automatically)",
     pendingUrl: "RPC address",
     pendingDir: "Save directory",
@@ -107,6 +110,9 @@ const getFullRpcUrl = () => {
 
 const STORAGE_KEYS = ["bili_motrix_rpc_url", "bili_motrix_rpc_token", "bili_motrix_rpc_dir"];
 const PENDING_KEY = "bili_legacy_pending";
+const SHOW_PANEL_KEY = "bili_whale_show_panel";
+const showPanelInput = document.getElementById("show-panel");
+const txtShowPanel = document.getElementById("txt-show-panel");
 const DEFAULT_RPC_URL = "http://localhost:16800/jsonrpc";
 
 const isValidRpcUrl = (value) => {
@@ -247,7 +253,15 @@ const loadSettings = () => {
       testConnection(fullUrl, token);
     });
   });
+  chrome.storage.local.get([SHOW_PANEL_KEY], (items) => {
+    showPanelInput.checked = items[SHOW_PANEL_KEY] !== false;
+    if (txtShowPanel) txtShowPanel.textContent = T.showPanel;
+  });
 };
+
+showPanelInput.addEventListener("change", () => {
+  chrome.storage.local.set({ [SHOW_PANEL_KEY]: showPanelInput.checked });
+});
 
 const testConnection = async (url, token) => {
   statusText.textContent = T.checking;

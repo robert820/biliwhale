@@ -1947,7 +1947,7 @@ async function downloadInBrowser({ url, urls, filename, btnEl }) {
     if (btnEl) {
       btnEl.innerHTML = `<span>✅</span> 已完成！`;
       setTimeout(() => {
-        btnEl.innerHTML = origText;
+        btnEl.innerHTML = (btnEl._restoreHtml ? btnEl._restoreHtml() : origText);
         btnEl.disabled = false;
       }, 3000);
     }
@@ -1957,7 +1957,7 @@ async function downloadInBrowser({ url, urls, filename, btnEl }) {
     if (btnEl) {
       btnEl.innerHTML = `<span>⚠️</span> 失敗`;
       setTimeout(() => {
-        btnEl.innerHTML = origText;
+        btnEl.innerHTML = (btnEl._restoreHtml ? btnEl._restoreHtml() : origText);
         btnEl.disabled = false;
       }, 3000);
     }
@@ -2686,6 +2686,8 @@ class BiliMotrixApp {
 
       // Do not overwrite while user is editing/focusing the input
       if (this.shadow.activeElement === input) return;
+      // Not editing: the box is about to mirror the live position, so any manual-edit flag is stale.
+      this._frameTimeDirty = false;
 
       const video = document.querySelector("#bilibili-player video, .bpx-player-video-wrap video");
       if (video && !isNaN(video.currentTime)) {
@@ -2810,7 +2812,6 @@ class BiliMotrixApp {
                       <option value="dual" selected>${T.dualTrack}</option>
                       <option value="video">${T.videoOnly}</option>
                       <option value="audio">${T.audioOnly}</option>
-                      <option value="cover">${T.coverOnly || "🖼️ 僅影片封面 (無壓縮原圖)"}</option>
                     </select>
                   </div>
                   <span style="font-size: 11px; color: #9499a0;">${T.autoBest}</span>
@@ -2941,6 +2942,35 @@ class BiliMotrixApp {
     }, duration);
   }
 
+  currentMode() {
+    return this.shadow?.getElementById("stream-dropdown")?.value || "dual";
+  }
+
+  // Keep spec rows and action-button labels in sync with the selected download target.
+  updateModeUI() {
+    const mode = this.currentMode();
+    const rowOf = (id) => this.shadow?.getElementById(id)?.closest(".spec-row-item");
+    // Unused rows are removed so the rest moves up, while the list keeps its dual-track
+    // height so everything below / beside it stays put.
+    const list = this.shadow?.querySelector(".specs-vertical-list");
+    const vRow = rowOf("spec-video-size");
+    const aRow = rowOf("spec-audio-size");
+    if (list && vRow && aRow) {
+      list.style.minHeight = "";
+      vRow.style.display = "";
+      aRow.style.display = "";
+      const full = list.offsetHeight;
+      if (full > 0) this._specListHeight = full;
+      if (this._specListHeight) list.style.minHeight = `${this._specListHeight}px`;
+      vRow.style.display = (mode === "dual" || mode === "video") ? "" : "none";
+      aRow.style.display = (mode === "dual" || mode === "audio") ? "" : "none";
+    }
+    const rBtn = this.shadow?.getElementById("btn-rpc-action");
+    if (rBtn && !this.isRpcPushing) rBtn.innerHTML = `<span id="rpc-btn-text">${modeLabel("rpc", mode)}</span>`;
+    const bBtn = this.shadow?.getElementById("btn-browser-action");
+    if (bBtn && !this.isBrowserDownloading) bBtn.innerHTML = `<span>${modeLabel("browser", mode)}</span>`;
+  }
+
   // Read-only view of the extension-owned RPC settings (edited only in the Popup).
   updateRpcSettingsView() {
     const setText = (id, value) => {
@@ -2978,7 +3008,7 @@ class BiliMotrixApp {
             if (isCurrentlyDownloading) {
               setBtnDownloadingAnimation(rpcBtn, true);
             } else if (rpcBtn && !this.isRpcPushing) {
-              setBtnDownloadingAnimation(rpcBtn, false, T.btnRpc);
+              setBtnDownloadingAnimation(rpcBtn, false, modeLabel("rpc", this.currentMode()));
             }
           } catch (tErr) {}
         }
@@ -3000,6 +3030,7 @@ class BiliMotrixApp {
     if (panel) panel.classList.add("show");
     if (toggleBtn) toggleBtn.style.display = "none";
     Settings.isExpanded = true;
+    this.updateModeUI(); // re-measure the dual-track list height now that the panel is visible
     this.checkInitialAria2();
   }
 
@@ -3097,6 +3128,8 @@ class BiliMotrixApp {
 
     // Dropdown change listener
     const dropdown = shadow.getElementById("stream-dropdown");
+    dropdown?.addEventListener("change", () => this.updateModeUI());
+    this.updateModeUI();
 
     // Action Button 1: Push to RPC with 0-3 cycling dots animation
     shadow.getElementById("btn-rpc-action")?.addEventListener("click", async () => {
@@ -3134,7 +3167,7 @@ class BiliMotrixApp {
           if (!aUrl) {
             this.showToast("無獨立音訊流");
             this.isRpcPushing = false;
-            if (btn) { btn.disabled = false; btn.innerHTML = `<span>${T.btnRpc}</span>`; }
+            if (btn) { btn.disabled = false; btn.innerHTML = `<span>${modeLabel("rpc", mode)}</span>`; }
             return;
           }
           this.showToast(T.toastPushAudio);
@@ -3145,7 +3178,7 @@ class BiliMotrixApp {
           if (!picUrl) {
             this.showToast("未找到封面圖網址");
             this.isRpcPushing = false;
-            if (btn) { btn.disabled = false; btn.innerHTML = `<span>${T.btnRpc}</span>`; }
+            if (btn) { btn.disabled = false; btn.innerHTML = `<span>${modeLabel("rpc", mode)}</span>`; }
             return;
           }
           const rawUrl = picUrl.replace(/@.*$/, "");
@@ -3156,7 +3189,7 @@ class BiliMotrixApp {
 
       } catch (err) {
         this.showToast(T.toastPushFail(err.message));
-        setBtnDownloadingAnimation(btn, false, T.btnRpc);
+        setBtnDownloadingAnimation(btn, false, modeLabel("rpc", mode));
       } finally {
         this.isRpcPushing = false;
         setTimeout(() => {
@@ -3171,7 +3204,9 @@ class BiliMotrixApp {
       const { title, qualityName, vUrl, aUrl } = this.streamData;
       const mode = dropdown.value;
       const btn = e.currentTarget;
-      const origText = `<span>${T.btnBrowser}</span>`;
+      // Always restore to the label of the *currently selected* mode (it may change mid-download).
+      const restore = () => `<span>${modeLabel("browser", this.currentMode())}</span>`;
+      btn._restoreHtml = restore;
 
       this.isBrowserDownloading = true;
       btn.disabled = true;
@@ -3232,43 +3267,50 @@ class BiliMotrixApp {
           btn.innerHTML = `<span>✅ 下載完成！</span>`;
           setTimeout(() => {
             btn.disabled = false;
-            btn.innerHTML = origText;
+            btn.innerHTML = restore();
             btn.style.opacity = "1";
             this.isBrowserDownloading = false;
           }, 2000);
         } catch (err) {
           btn.disabled = false;
-          btn.innerHTML = origText;
+          btn.innerHTML = restore();
           btn.style.opacity = "1";
           this.isBrowserDownloading = false;
           this.showToast(T.toastBrowserFail(err.message));
         }
-      } else if (mode === "video") {
-        this.showToast(T.toastBrowserStart);
-        const vUrls = (this.streamData.vBackupUrls && this.streamData.vBackupUrls.length) ? this.streamData.vBackupUrls : [vUrl];
-        vUrls.videoStream = this.streamData;
-        vUrls.baseUrl = this.internals.baseUrl;
-        await downloadInBrowser({
-          urls: vUrls,
-          filename: `${title}_[${qualityName}]_video.mp4`,
-          btnEl: btn
-        });
-        this.showToast(T.toastBrowserDone);
-      } else if (mode === "audio") {
-        if (!aUrl) {
-          this.showToast(T.noAudio);
-          return;
+      } else if (mode === "video" || mode === "audio") {
+        let started = false;
+        try {
+          const isVideo = mode === "video";
+          if (!isVideo && !aUrl) {
+            this.showToast(T.noAudio);
+            return;
+          }
+          started = true;
+          this.showToast(T.toastBrowserStart);
+          let urls;
+          if (isVideo) {
+            // Copy: tagging streamData's own array would make fetchVideoStreamBuffer recurse into itself.
+            urls = [...((this.streamData.vBackupUrls && this.streamData.vBackupUrls.length) ? this.streamData.vBackupUrls : [vUrl])];
+            urls.videoStream = this.streamData;
+            urls.baseUrl = this.internals.baseUrl;
+          } else {
+            urls = (this.streamData.aBackupUrls && this.streamData.aBackupUrls.length) ? this.streamData.aBackupUrls : [aUrl];
+          }
+          await downloadInBrowser({
+            urls,
+            filename: `${title}_[${qualityName}]_${isVideo ? "video.mp4" : "audio.m4a"}`,
+            btnEl: btn
+          });
+          this.showToast(T.toastBrowserDone);
+        } catch (err) {
+          this.showToast(T.toastBrowserFail(err.message));
+        } finally {
+          this.isBrowserDownloading = false;
+          btn.disabled = false;
+          // downloadInBrowser restores the label itself (after its success/failure message).
+          if (!started) btn.innerHTML = restore();
         }
-        this.showToast(T.toastBrowserStart);
-        const aUrls = (this.streamData.aBackupUrls && this.streamData.aBackupUrls.length) ? this.streamData.aBackupUrls : [aUrl];
-        await downloadInBrowser({
-          urls: aUrls,
-          filename: `${title}_[${qualityName}]_audio.m4a`,
-          btnEl: btn
-        });
-        this.showToast(T.toastBrowserDone);
-      } else if (mode === "cover") {
-        this.downloadCover();
       }
     });
 
@@ -3282,7 +3324,9 @@ class BiliMotrixApp {
 
     const timeInput = shadow.getElementById("frame-time-input");
     if (timeInput) {
+      timeInput.addEventListener("input", () => { this._frameTimeDirty = true; });
       timeInput.addEventListener("change", () => {
+        this._frameTimeDirty = false;
         const sec = parseTimeToSeconds(timeInput.value);
         const video = document.querySelector("#bilibili-player video, .bpx-player-video-wrap video");
         if (!isNaN(sec) && video) {
@@ -3446,10 +3490,20 @@ class BiliMotrixApp {
       }
     };
 
-    if (!isNaN(targetSec) && Math.abs((video.currentTime || 0) - targetSec) > 0.5) {
+    // Only seek if the user typed a time themselves. The box otherwise just shows the
+    // (rounded) live position, and seeking to that would shift the paused frame.
+    const userTyped = this._frameTimeDirty;
+    this._frameTimeDirty = false;
+    if (userTyped && !isNaN(targetSec) && Math.abs((video.currentTime || 0) - targetSec) > 0.5) {
       video.currentTime = Math.max(0, Math.min(targetSec, video.duration || targetSec));
       video.addEventListener("seeked", () => doCapture(targetSec), { once: true });
       setTimeout(() => doCapture(targetSec), 200);
+    } else if (video.seeking) {
+      // A seek (e.g. from the time box's change handler) is still in flight: wait for the new frame.
+      let done = false;
+      const once = () => { if (!done) { done = true; doCapture(video.currentTime || 0); } };
+      video.addEventListener("seeked", once, { once: true });
+      setTimeout(once, 1000);
     } else {
       doCapture(video.currentTime || 0);
     }
@@ -3732,6 +3786,7 @@ async parseCurrentVideo() {
     this.cachedCid = null;
     this.cachedAid = null;
     this.subtitleList = [];
+    this.viewApiSubtitles = [];
     this.renderSubtitlesUI();
 
     // 1. Resolve current active BVID and Page from URL
@@ -3869,30 +3924,33 @@ async parseCurrentVideo() {
     let list = [];
     logMsg(`開始多層級獲取字幕列表: aid=${aid}, cid=${cid}, bvid=${bvid}`);
 
+    // AI 字幕網址形如 .../ai_subtitle/prod/{aid}{cid}{hash}，不屬於當前 aid+cid 的一律丟棄
+    const belongs = (s) => {
+      if (!s?.subtitle_url) return false;
+      const m = String(s.subtitle_url).match(/ai_subtitle\/prod\/(\d+)/);
+      if (!m || !aid || !cid) return true;
+      const ok = m[1].startsWith(`${aid}${cid}`);
+      if (!ok) logMsg(`丟棄不屬於當前影片的字幕: ${s.subtitle_url}`);
+      return ok;
+    };
+    this._belongsSubtitle = belongs;
+
     try {
       // Tier 1: Try Player API v2 directly (Public, open, returns all AI subtitles without WBI restriction!)
       if (cid) {
         try {
-          const v2Url = `https://api.bilibili.com/x/player/v2?aid=${aid || ""}&cid=${cid}&bvid=${bvid || ""}`;
-          const resV2 = await fetch(v2Url, { credentials: "include" });
+          const v2Url = `https://api.bilibili.com/x/player/v2?aid=${aid || ""}&cid=${cid}&bvid=${bvid || ""}&_=${Date.now()}`;
+          const resV2 = await fetch(v2Url, { credentials: "include", cache: "no-store" });
           const jsonV2 = await resV2.json();
           if (jsonV2.code === 0 && jsonV2.data?.subtitle?.subtitles) {
-            list = jsonV2.data.subtitle.subtitles.filter((s) => s.subtitle_url);
+            list = jsonV2.data.subtitle.subtitles.filter(belongs);
             logMsg(`從 Player API v2 獲取到 ${list.length} 條字幕`);
           }
         } catch (e) {}
       }
 
-      // Tier 2: Try player instance directly
-      if (!list.length && window.player && typeof window.player.getSubtitleList === "function") {
-        try {
-          const pl = window.player.getSubtitleList();
-          if (Array.isArray(pl) && pl.length > 0) {
-            list = pl.filter((s) => s.subtitle_url || s.url).map((s) => ({ ...s, subtitle_url: s.subtitle_url || s.url }));
-            logMsg(`從 window.player 獲取到 ${list.length} 條字幕`);
-          }
-        } catch (e) {}
-      }
+      // (window.player / __playinfo__ 在 SPA 切換影片後可能仍是上一支影片的資料，
+      //  會導致字幕與當前影片不符，因此不再使用。)
 
       // Tier 3: Try Player API wbi
       if (!list.length && aid && cid) {
@@ -3901,7 +3959,7 @@ async parseCurrentVideo() {
           const resWbi = await fetch(wbiUrl, { credentials: "include" });
           const jsonWbi = await resWbi.json();
           if (jsonWbi.code === 0 && jsonWbi.data?.subtitle?.subtitles) {
-            list = jsonWbi.data.subtitle.subtitles.filter((s) => s.subtitle_url);
+            list = jsonWbi.data.subtitle.subtitles.filter(belongs);
             logMsg(`從 Player API wbi 獲取到 ${list.length} 條字幕`);
           }
         } catch (e) {}
@@ -3909,14 +3967,10 @@ async parseCurrentVideo() {
 
       // Tier 4: Try View API cached subtitles
       if (!list.length && this.viewApiSubtitles && this.viewApiSubtitles.length > 0) {
-        list = this.viewApiSubtitles.filter((s) => s.subtitle_url);
+        list = this.viewApiSubtitles.filter(belongs);
         logMsg(`從 View API 獲取到 ${list.length} 條字幕`);
       }
 
-      // Tier 5: Try window playinfo
-      if (!list.length && window.__playinfo__?.data?.subtitle?.subtitles) {
-        list = window.__playinfo__.data.subtitle.subtitles.filter((s) => s.subtitle_url);
-      }
     } catch (err) {
       logMsg("字幕清單解析異常", err);
     } finally {
@@ -3924,19 +3978,18 @@ async parseCurrentVideo() {
       this.subtitleList = list;
       this.renderSubtitlesUI();
 
-      // If player is still loading subtitles in the background, retry once after 1.5s
-      if (!list.length) {
-        setTimeout(() => {
-          if (this.subtitleList.length === 0 && window.player && typeof window.player.getSubtitleList === "function") {
-            try {
-              const retryPl = window.player.getSubtitleList();
-              if (Array.isArray(retryPl) && retryPl.length > 0) {
-                this.subtitleList = retryPl.filter((s) => s.subtitle_url || s.url).map((s) => ({ ...s, subtitle_url: s.subtitle_url || s.url }));
-                logMsg(`延遲重試從 window.player 獲取到 ${this.subtitleList.length} 條字幕`);
-                this.renderSubtitlesUI();
-              }
-            } catch (e) {}
-          }
+      // AI 字幕可能稍後才生成，1.5 秒後針對同一個 cid 重試一次
+      if (!list.length && cid) {
+        setTimeout(async () => {
+          if (parseGeneration !== this.parseGeneration || this.subtitleList.length > 0) return;
+          try {
+            const r = await fetch(`https://api.bilibili.com/x/player/v2?aid=${aid || ""}&cid=${cid}&bvid=${bvid || ""}&_=${Date.now()}`, { credentials: "include", cache: "no-store" }).then((x) => x.json());
+            const retry = (r.data?.subtitle?.subtitles || []).filter(belongs);
+            if (retry.length && parseGeneration === this.parseGeneration) {
+              this.subtitleList = retry;
+              this.renderSubtitlesUI();
+            }
+          } catch (e) {}
         }, 1500);
       }
     }
@@ -4184,6 +4237,25 @@ if (document.readyState === "loading") {
 // ==========================================
 // Button Cycling Dots Animation (0 to 3 dots: 下載中 -> 下載中. -> 下載中.. -> 下載中...)
 // ==========================================
+const MODE_LABELS = {
+  "zh-TW": {
+    rpc: { dual: "推送至 RPC (雙軌)", video: "推送至 RPC (視訊軌)", audio: "推送至 RPC (音訊軌)", cover: "推送至 RPC (封面)" },
+    browser: { dual: "瀏覽器下載 (合併 MP4)", video: "瀏覽器下載 (視訊軌)", audio: "瀏覽器下載 (音訊軌)", cover: "瀏覽器下載 (封面)" }
+  },
+  "zh-CN": {
+    rpc: { dual: "推送至 RPC (双轨)", video: "推送至 RPC (视频轨)", audio: "推送至 RPC (音频轨)", cover: "推送至 RPC (封面)" },
+    browser: { dual: "浏览器下载 (合并 MP4)", video: "浏览器下载 (视频轨)", audio: "浏览器下载 (音频轨)", cover: "浏览器下载 (封面)" }
+  },
+  en: {
+    rpc: { dual: "Push to RPC (Dual)", video: "Push to RPC (Video)", audio: "Push to RPC (Audio)", cover: "Push to RPC (Cover)" },
+    browser: { dual: "Browser Download (Merged MP4)", video: "Browser Download (Video)", audio: "Browser Download (Audio)", cover: "Browser Download (Cover)" }
+  }
+};
+function modeLabel(kind, mode) {
+  const set = MODE_LABELS[getActiveLanguage()] || MODE_LABELS["zh-TW"];
+  return set[kind][mode] || set[kind].dual;
+}
+
 function setBtnDownloadingAnimation(btn, isDownloading, defaultText) {
   if (!btn) return;
   if (isDownloading) {

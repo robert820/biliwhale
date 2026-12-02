@@ -60,6 +60,27 @@ const SCRIPT_ID = "bili-motrix-ext-content-script";
   `;
   root.appendChild(style);
 
+  // User preference (set in the extension popup): hide the bottom-right download
+  // button/panel and the article cover button. Other features are unaffected.
+  const SHOW_PANEL_KEY = "bili_whale_show_panel";
+  const hideStyle = document.createElement("style");
+  hideStyle.textContent = `#${HOST_ID}, #bili-article-cover-btn { display: none !important; }`;
+  const applyShowPanel = (show) => {
+    if (show === false) {
+      if (!hideStyle.isConnected) root.appendChild(hideStyle);
+    } else {
+      hideStyle.remove();
+    }
+  };
+  try {
+    chrome.storage.local.get([SHOW_PANEL_KEY], (items) => {
+      if (!chrome.runtime.lastError) applyShowPanel(items?.[SHOW_PANEL_KEY]);
+    });
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && changes[SHOW_PANEL_KEY]) applyShowPanel(changes[SHOW_PANEL_KEY].newValue);
+    });
+  } catch {}
+
   // Inject content script module
   const script = document.createElement("script");
   script.id = SCRIPT_ID;
